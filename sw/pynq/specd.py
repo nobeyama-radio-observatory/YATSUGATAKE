@@ -55,6 +55,14 @@ def log(*a):
     print(f"[{time.strftime('%H:%M:%S')}]", *a, flush=True)
 
 
+# 制御の口で、答えが OK ならログに書かない命令（--log-status で全部書く。2026-12-10）。
+# 状態のページなどが毎秒問い合わせると、1 回ごとに 接続・STATUS・BYE・切断 の 4 行になり、ログのほとんどを占める
+# （45m のボードでは journal が上限に張り付き、8 日分しか残らなかった）。STATUS の行は 160 字で切るので中身も残らない。
+# 書かない代わりに、QUIET_SUMMARY_S ごとに数を 1 行書く（問い合わせが止まっていないことが分かるように）
+QUIET_CMDS = ("STATUS",)
+QUIET_SUMMARY_S = 3600.0
+
+
 def fmt_val(v):
     if isinstance(v, bool):
         return "1" if v else "0"
@@ -456,8 +464,34 @@ class Server:
                 continue
             threading.Thread(target=self._ctl_conn, args=(s, peer, busy), daemon=True).start()
 
+    def _quiet(self, cmd):
+        """書かなかった命令を数え、QUIET_SUMMARY_S ごとに 1 行にまとめて書く。制御の口は 1 接続までなので、ロックは要らない。"""
+        now = time.time()
+        q = self._q
+        if q["t0"] is None:
+            q["t0"] = now
+        q["n"][cmd] = q["n"].get(cmd, 0) + 1
+        q["last"] = now
+        if now - q["t0"] >= QUIET_SUMMARY_S:
+            n = "・".join(f"{k} {v} 回" for k, v in q["n"].items())
+            log(f"制御: 書かなかった問い合わせ {n}（{time.strftime('%H:%M:%S', time.localtime(q['t0']))} から、"
+                f"最後 {time.strftime('%H:%M:%S', time.localtime(q['last']))}。全部書くには --log-status）")
+            q["t0"], q["n"] = None, {}
+
     def _ctl_conn(self, s, peer, busy):
-        log(f"制御: 接続 {peer[0]}:{peer[1]}")
+        # STATUS（答えが OK）と BYE だけの接続は、接続・切断の行も書かない（--log-status なら全部書く）
+        verbose = getattr(self.a, "log_status", True)
+        held = [f"制御: 接続 {peer[0]}:{peer[1]}"]   # まだ書いていない接続の行
+        if not hasattr(self, "_q"):
+            self._q = {"t0": None, "n": {}, "last": None}
+
+        def say(msg):
+            if held:
+                log(held.pop())
+            log(msg)
+
+        if verbose:
+            log(held.pop())
         try:
             f = s.makefile("rwb", buffering=0)
             for raw in f:
@@ -471,7 +505,13 @@ class Server:
                     rep = f"ERR FAIL {type(e).__name__}: {e}"
                 if rep is None:
                     continue
-                log(f"制御: {line.strip()} → {rep[:160]}")
+                cmd = line.split()[0].upper() if line.split() else ""
+                if not verbose and cmd in QUIET_CMDS and rep.startswith("OK"):
+                    self._quiet(cmd)
+                elif not verbose and cmd == "BYE" and held:
+                    pass                               # この接続で何も書いていなければ、BYE も書かない
+                else:
+                    say(f"制御: {line.strip()} → {rep[:160]}")
                 s.sendall((rep.replace("\n", " ") + "\n").encode())
                 if rep == "OK bye":
                     break
@@ -480,7 +520,8 @@ class Server:
         finally:
             s.close()
             busy.release()
-            log(f"制御: 切断 {peer[0]}:{peer[1]}")
+            if not held:                               # 接続の行を書いた接続だけ、切断も書く
+                log(f"制御: 切断 {peer[0]}:{peer[1]}")
 
     # ---- データ
     def serve_data(self):
@@ -659,6 +700,9 @@ def main():
     p.add_argument("--pps-tol-ns", type=float, default=None,
                    help="時刻の照合で、錨からの PPS の数とスタンプの差に許すずれ [ns]（既定: ±2 ビート ≒ 7.8 ns）。"
                         "PPS と 10 MHz の位相がゆっくり漂う配線で、長い RUN の途中に時刻を失わないように広げる（例 1000）")
+    p.add_argument("--log-status", action="store_true",
+                   help="制御の口の STATUS（答えが OK）と、それだけの接続の 接続・BYE・切断 もログに書く（既定では書かず、"
+                        "1 時間ごとに数だけ書く。調べもので全部見たいとき）")
     p.add_argument("--cpu", type=int, default=3, help="取得のプロセスを固定する CPU（-1 で固定しない）")
     p.add_argument("--rt", type=int, default=10, help="取得のプロセスの SCHED_FIFO の優先度（0 で使わない）")
     p.add_argument("--fast", action="store_true", help="proj029 1: 2G の SPEC の記録（FULL）の中身と CRC を C で（libs45fast.so、build_fast.sh で作る）")
