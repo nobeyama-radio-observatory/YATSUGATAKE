@@ -189,6 +189,8 @@ BIT_KIND（BITS.md の 9 本。proj の番号とは別の固定の番号）:
 | 0x100〜0x1FF | 種類に固有の設定 | DDC: WK・WDPHI・WNS・WCUR・WCUR_DPHI・WSTART・NS_MIN_MAX・WRST_T。SLICE: 下の表（点数はコアの FFT_N、2.4）。FULL: その流れの TP のレジスタ（コアの 0x0100〜 と同じ並び。値は TP のレコードで、s = この流れ。proj021 2-2d で決めた。FULL の流れは SRC を選べるので、その入力の Σx² を FULL のフレームの格子で持つ）。RAW: なし（0 を返す） |
 | 0x200〜0x3FF | 診断（約束の外） | DDC: PFB_SAT・DDC_SAT・WS_STALL・WS_RDY0・DDC_OVR・WRST_CNT。FULL: DIAG_*・SRST・GRST・INJ・RAW_*・ST_*。RAW: なし（0 を返す）。SLICE（Wide）: 0x200 PFB の飽和の数・0x204 {IP に待たされたクロック数, 待ち行列の語数, go, have_first}・0x208 BUILD_TAG・0x20C {IP の入口の位相, 出口の位相}・0x210 最初に受けてから待たされるまで（proj023 4b） |
 
+**DDC の WRST_T（0x11C）の下限は bit ごと**（2026-11-03、[ADR 0028](../decisions/0028-spw-wrst-floor-and-logical-window-keys.md)）: [15:0] は WRST でデータの道をリセットする長さ（クロック）、既定 64。**bit ごとの下限より短い値は下限に切り上げる**: SAM45-Fine は 1（0 は 1）、**SpW8 は 8 クロック**（WRST で替わる窓の設定を受け手ごとに 2 段の写しで配り、写しがリセットの中で揃うため。proj032 rev 10）。PS は WRST_T を書かない（既定のまま）
+
 RAW の流れ（KIND 4。proj021 2-5、`src/common/raw_core.v`）の 0x000〜0x0FF の読み方:
 - 区切りは FULL と同じ約束（フレーム 512 ビート、RUN の fin + 2 から N_ACC フレームごと、N_DUMP 個）。**DUMP_T・DUMP_F0 はダンプの最初のフレーム**（FULL と同じ点）、DUMP_N = N_ACC
 - PARAM [7:0] = 13（1 回に取るサンプル数の log2）・NCH 0・FRAME_BEATS 512・NFFT_MIN_MAX 0・DUMP_SAT 0。SHIFT・RUN_SHIFT は書けるが効かない。CTRL の [9]〜[11] は受けるが効かない
@@ -303,7 +305,7 @@ AXI4-Lite で 4096 語を読む今の形をやめ、**読み出しの手間を�
 
 | 語 | 中身 |
 |---|---|
-| 0 | magic "S45R"（u32）/ rec_ver（u8）/ type（u8: 0 PAD・1 SPEC・2 TP・4 SNAP）/ core（u8、コア c）/ s（u8、流れの番号。TP は 0xFF） |
+| 0 | magic "S45R"（u32）/ rec_ver（u8）/ type（u8: 0 PAD・1 SPEC・2 TP・4 SNAP・**5 SpW の窓**（[ADR 0029](../decisions/0029-spw-ring-records-f32.md)））/ core（u8、コア c）/ s（u8、流れの番号。TP は 0xFF） |
 | 1 | SEQ（u32）/ DUMP_K（u32） |
 | 2 | DUMP_F0（u64） |
 | 3 | DUMP_T（u64） |
@@ -312,7 +314,7 @@ AXI4-Lite で 4096 語を読む今の形をやめ、**読み出しの手間を�
 | 6 | DUMP_CFG（u32）/ FLAGS（u32） |
 | 7 | 中身のバイト数（u32、詰めた後。PAD は端までのバイト数）/ KIND に固有（u32。**SLICE = そのダンプの S0_CUR**（最初の ch）、DDC・FULL・PAD = 0。2026-10-09、proj022 から。予約だった場所に足したので rec_ver は 1 のまま） |
 
-- 中身は FFT の ch の順（PS が IF の昇順に並べ替える。今と同じ）。fmt はリングの中では常に 0（u64 の生の積分値。4.5）
+- 中身は FFT の ch の順（PS が IF の昇順に並べ替える。今と同じ）。fmt はリングの中では常に 0（u64 の生の積分値。4.5）。**SpW の bit だけは type 5・fmt 1（PL が最近接・偶数で丸めた f32 × 4096。SEQ はコアごと・DUMP_K は窓ごと）**（2026-10-28、[ADR 0029](../decisions/0029-spw-ring-records-f32.md)）
 - **語 4 の log2 NFFT・log2 B と語 7 の上位（SLICE の S0）は、そのダンプを作ったときの値**（モードを切り替えた直後のレコードも、レコードだけで ch → IF が決まる。2.1）
 - 頭の項目は今の DUMP_* と同じ値（seqlock の代わりに、1 つのレコードの中で揃っていることを PL が保証する）
 - **STAGE2（2G-1-Fine）は荒い ch 1 本 × 1 チャンクで 1 レコード**（2026-10-30、[ADR 0027](../decisions/0027-2g-1-fine-records-time-rounding.md)）: 中身 114,688 × u64（周波数の昇順）、1 ダンプ = 32 レコード。
@@ -327,6 +329,7 @@ AXI4-Lite で 4096 語を読む今の形をやめ、**読み出しの手間を�
 
 状態: **決定**（2026-10-08）
 - **決定**: 値を切るのはネットワークだけ。リングの中は常に u64 の生の積分値（fmt 0 だけ）。PL は切らない・丸めない
+  **例外（2026-10-28、[ADR 0029](../decisions/0029-spw-ring-records-f32.md)）: SpW の bit はリングの中が PL で丸めた f32**（受け手の溜めと PS の DDR への口が u64 では足りない）。束ねは double の器、送るときに float32 に 1 回丸める。`fmt=u64`・`both` は SET で断り、丸めの照合は sim（`check_ring.py`）が受け持つ
   **理由**: PL → DDR は HP のポート（数 GB/s）で詰まらない。specd の束ねが整数の和のまま bit 単位で正しい。PL に丸めの論理と sim を足さずに済む。CAPS[3]（32 bit の形）は要らなくなった
   **見送った案**: PL で 32 bit にする（リングと PS の読みは半分になるが、束ねが bit 単位で一致しなくなる）
 - **決定**: ネットワークの形は**いつも float32**（束ねた u64 を最も近い float32 に丸めたもの。s45proto v2 の fmt 1）。9 本とも同じ形
@@ -416,6 +419,15 @@ TP のレコード（type 2）:
 命令（今の HELP に足すもの）: `BITS`（許す bit の一覧）・`LOAD bit=<名前>`・`GET CAPS`（自己記述をそのまま返す）。
 `SET` の窓のキーは今と同じ（`A0.if`・`A0.bw`・`A0.ns`・`A0.shift`）に `A0.nfft`（点数を選べる bit）を足す。キーの頭は「ADC のラベル＋流れの番号 s」（`A0` = コア ADC_A の s = 0）。種類に固有のキーは KIND で決まる（DDC: `if`・`bw`・`ns`、SLICE: `nfft`・`ch0`）。**SLICE の実装（proj023 の specd `--wide`、2026-10-17）では `A.b`（束ね B 1・2・4。コアで 1 つ、`A0.b` もコアに効く）・`A.shift`（コアで 1 つ）・`A0.s0`（流れの最初の ch。`A0.ch0` は別名）・`all.b`・`all.shift` を正とする**（点数そのものより B のほうが、束ねる bit の作りに合う。`nfft` は使わない）。SRC を書き換えられる流れは `A2.src=B` のように入力を選ぶ。
 
+**SpW の窓のキーは論理の窓**（2026-11-03、[ADR 0028](../decisions/0028-spw-wrst-floor-and-logical-window-keys.md)）: SpW の bit（SpW8 から）では `A0`〜`A7` は利用者の並び（ADC_A の窓 0〜7）で、**流れの番号 s ではない**。specd は窓の計画（IF・幅 → 頭・粗い ch・機関・枠）で論理の窓を流れ s に割り当て、対応（キー ↔ s）を持って STATUS に出す。
+- SET は 1 コアの窓の組をまとめて受け、**計画できなければ組ごと断る**（理由つきの ERR。効いている組は変わらない）
+- 受け側へのレコードも論理の窓の番号で出す（6. の s の欄。specd が s から読み替える）
+- 粗い ch（2 番目に近い ch を使うか）・機関・枠は計画の既定で決め、利用者には出さない。試験のために決め打つ口だけ残す
+- PSPLIT（粗い PFB の偶奇）の無い bit（SAM45-Fine など）では割り当てが恒等で、今の振る舞いと同じ
+- **SpW8 の実装**（YATSUGATAKE の SpW8 の M5b、specd `--spw` か bits.json の `"kind": "spw8"`）: 窓のキーは `A0`〜`D7`。欄は `if`・`bw`（128 / 64 / 32 / 16 / 8）・`ns`（1〜5、`bw` の別名）・`shift`・**`on`**（1 使う / 0 使わない。使わない窓は計画に入れず、流れは止める窓）・**`coarse`**（`auto` 計画の既定 / `near` 近い粗い ch / `alt` 2 番目に近い粗い ch。上の「決め打つ口」）。`A.shift` のように ADC だけ・`all.shift`・`shift` も。`fmt` は `f32` だけ（ADR 0029）。束ねは全部の窓（`bundle` は無い）。SNAP は無い（RAW の流れが無い）
+  - SET のたびに 4 ADC とも計画し直す。計画できない組（機関の幅の和・偶奇の組の頭・帯の外・2 番目に近い粗い ch の無い窓の `alt` など）は `ERR ARG <ADC> の窓の組を計画できない …` で組ごと断る
+  - STATUS の `spw_map=A0:4,A1:5,…`（論理の窓 → 流れ s、使わない窓は `-`）と、振り分けの見張り `spw_hdrbad`（頭の NS・SHIFT・fmt・src が計画と違って捨てたレコード）・`spw_seqgap`（コアごとの SEQ の飛び）・`spw_stray`（動いていない流れのレコード）・`spw_valbad`（中身に負か有限でない値があったダンプ）
+
 ### 5.1 束ねの区切り（決定、2026-10-08。見直しの 4 番目）
 
 状態: **決定**（2026-10-08）
@@ -441,7 +453,7 @@ TP のレコード（type 2）:
    - **STAGE2 のダンプ m は 32 レコード**（DUMP_K と DUMP_T が同じ、S0 = 0, 114,688, …, 31·114,688 が SEQ の連続で並ぶ）で揃う。下の 4. の「n_sum 個」は「n_sum 個のダンプ × 32 本」と読む。束ねは荒い ch ごとに足してよい
 3. 束の番号 **j = floor(m / n_sum)**。束 j = m が j·n_sum 〜 j·n_sum + n_sum − 1 のダンプ
 4. **束が揃う条件**: n_sum 個がすべてある（SEQ の飛びなし）・DUMP_CFG・SRC・NFFT・NS・SHIFT が全部同じ・DUMP_N がどれも BASE / L。**一つでも欠けたら束ごと捨て**、DROP の EVENT に流れと束の番号と理由を書く。STOP の前の半端な束も捨てる
-5. 束ね方: 中身は u64 の和（溢れない: 1 ダンプ ≦ 2^48 程度 × n_sum）→ ネットワークでは float32 に丸める（4.5）。DUMP_SAT は和、FLAGS・DUMP_H は OR、dump_t は最初のダンプの DUMP_T、n_sum を記録。**単位の式（1.）の N_ACC は束の総フレーム数 ΣDUMP_N に読み替える**
+5. 束ね方: 中身は u64 の和（溢れない: 1 ダンプ ≦ 2^48 程度 × n_sum）→ ネットワークでは float32 に丸める（4.5）。**SpW の bit は f32 の値を double の器に足し、送るときに float32 に丸める**（ADR 0029）。DUMP_SAT は和、FLAGS・DUMP_H は OR、dump_t は最初のダンプの DUMP_T、n_sum を記録。**単位の式（1.）の N_ACC は束の総フレーム数 ΣDUMP_N に読み替える**
 
 ### 5.2 時刻の補正（決定、2026-10-08）
 
@@ -483,13 +495,14 @@ TP のレコード（type 2）:
 - 共通の頭は今と同じ（magic・ver = 2・type・plen・crc・seq）
 - SPEC の utc_ns の意味を変える: v1 は「最初のサンプルの UTC」（DUMP_T − D(NS)）、**v2 は実効の区間の始まり（5.2）**
 - SPEC の頭に足す: bit の種類（u8）・nch（u32）・df（Hz、f64）・基本の単位（ns）・束ねた数 n_sum（u32）・fmt（u8: 1 = float32 が運転の形、0 = u64 は試験の照合のときだけ。4.5）。中身の長さは nch × 語の大きさ
-- SPEC の adc・win を core・s・src に替える（2.2。src = そのダンプの入力の ADC）
+- SPEC の adc・win を core・s・src に替える（2.2。src = そのダンプの入力の ADC）。**SpW の bit では s の欄は論理の窓の番号**（5. の SET の窓のキー、ADR 0028）
 - TP・SNAP の中身は v1 と同じ形（TP は 1.024 ms の区切りごとで束ねない。SNAP は FULL の ADC の生か DDC の PFB の出口かを kind で言う）
 - EVENT に `LOAD`（bit の名前・sha256・IF_ID・PROJ）を足す
 - 受け側は ver 1 と 2 の両方を読む（ver 1 は nch = 4096・n_sum = 1 として）
 - **SLICE（kind 2）の SPEC v2 の読み方（2026-10-17、proj023 の specd で決めた）**: ns の欄 = log2 B（PL のレコードの語 4 と同じ）・g = 0・nch = NCH・中身は **IF の昇順**（ゾーン 2 では流れの ch の逆順）・**if_mhz = 送る 2047 番目の ch の IF**・df_hz = fs / N（Wide は 125 kHz·B）。受け側は DDC と同じ式 **IF(i) = if_mhz ＋ (i − 2047)·df** で軸を作る（ns から幅を作らない）。DUMP_T の進みは nacc·FRAME_BEATS（Wide は 2048）
 - **2G-4 の FULL（kind 1）の SPEC v2 の読み方**（YATSUGATAKE の 2G-4 の M5）: ns の欄 0・g = 0・nch 32768・中身は **IF の昇順**（送る i = 32767 − c、ch c の IF = 4096 − c·df MHz）・if_mhz = 送る 2047 番目の ch の IF・df_hz 62,500。軸は SLICE と同じ式。DUMP_T の進みは nacc·4096（BASE で nacc 640）。窓 A0〜D0 = コア 0〜3、src の欄がそのダンプの入力の ADC
 - **2G-1-Fast の FULL（kind 1）の SPEC v2 の読み方**（proj024、YATSUGATAKE の 2G-1-Fast の M4）: 2G-4 と同じ形で nch 131072・df_hz 15,625・窓 A0 の 1 本（送る i = 131071 − c、ch c の IF = 4096 − c·df MHz）。DUMP_T の進みは nacc·16384（BASE で nacc 160）。PL のレコードは 1 MiB × 1 / 10.24 ms
+- **SpW8 の DDC（kind 3）の SPEC v2 の読み方**（YATSUGATAKE の SpW8 の M5b）: core = src = ADC・**s = 論理の窓の番号 0〜7**（ADR 0028）・ns 1〜5・g = 窓の計画の 8 bit の利得 WG（PL の DDR の窓だけ。b5 は 0）・nch 4096・fmt 1 だけ（ADR 0029）・中身は **IF の昇順**（SAM45-Fine と同じ IF_ORDER: 送る i ↔ ch (2047 − i) mod 4096）・if_mhz = 窓の中心（ch の格子に丸めた値）・df_hz = 幅 / 4096（31,250〜1,953.125）。軸は IF(i) = if_mhz ＋ (i − 2047)·df。DUMP_T の進みは nacc·L、L = 2^(12+NS) = 256e6 / df（BASE の nacc = 5·2^(7−NS)）。utc_ns は D(NS)（timebase の (7, 10) の行）＋ 1.5·L を引く（5.2）
 - **2G-2 の FULL（kind 1）の SPEC v2 の読み方**（proj025、YATSUGATAKE の 2G-2 の M4）: 2G-4 と同じ形で nch 65536・df_hz 31,250・窓 A0・B0 の 2 本（コア 0・1。送る i = 65535 − c、ch c の IF = 4096 − c·df MHz）。DUMP_T の進みは nacc·8192（BASE で nacc 320）。2 窓の DUMP_T は揃う。PL のレコードは 512 KiB × 2 / 10.24 ms
 
 ## 7. 版の運用
