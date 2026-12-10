@@ -15,6 +15,7 @@ sudo python3 specd.py --clkin 0 --ref 10 --bits bits.json
 - `--bits bits.json`: LOAD で許す bit の一覧（[`install.md`](install.md)）。起こすときの bit は `--bit <名前>`（既定は bits.json の `default`）
 - 起きるまで数十秒（bit を載せ、RFDC と LMK/LMX を立て、1PPS を待つ）。ログに制御の口とデータの口を開いた行が出たら使える
 - `--tp-cal`（既定 `tp_cal.json`）が無いと、TP の dBm は出ない（dBFS は出る）
+- `--log-status`: 制御の口の `STATUS`（答えが OK）と、それだけの接続の 接続・`BYE`・切断 もログに書く。既定では書かず、1 時間ごとに「書かなかった問い合わせ STATUS n 回」を 1 行書く（2026-12-10）。状態のページなどが毎秒問い合わせると、1 回ごとに 4 行になってログのほとんどを占め、`STATUS` の行は 160 字で切るので中身も残らない（45m のボードでは journal が上限に張り付き 8 日分しか残らなかった）。ほかの命令（`ID`・`BITS`・`LOAD`・`SET`・`ANCHOR`・`START`・`STOP` など）と ERR の答えは、既定でも今までどおり書く
 
 その他の引数は `python3 specd.py -h`。`--buf-mb`（既定 256 MiB ≒ 38 秒ぶんの溜まり）・`--cpu`・`--rt` は試験で決めた値のまま使う。
 
